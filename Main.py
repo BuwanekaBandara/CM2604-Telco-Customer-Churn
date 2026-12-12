@@ -11,6 +11,8 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import (accuracy_score, precision_score, recall_score,
                              f1_score, roc_auc_score)
+from sklearn.model_selection import GridSearchCV, StratifiedKFold
+from sklearn.metrics import ConfusionMatrixDisplay, RocCurveDisplay
 
 
 df = pd.read_csv("Data/WA_Fn-UseC_-Telco-Customer-Churn.csv")
@@ -129,3 +131,76 @@ for name, clf in baseline_models.items():
 
 baseline_df = pd.DataFrame(baseline_results).set_index("Model").round(3)
 print("\nBaseline results (test set):\n", baseline_df)
+
+# ===================== HYPERPARAMETER TUNING =====================
+
+
+cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
+
+param_grids = {
+    "KNN": (KNeighborsClassifier(), {
+        "model__n_neighbors": [5, 11, 21, 31, 41],
+        "model__weights": ["uniform", "distance"],
+        "model__p": [1, 2],               # 1 = Manhattan, 2 = Euclidean distance
+    }),
+    "Logistic Regression": (LogisticRegression(max_iter=1000), {
+        "model__C": [0.01, 0.1, 1, 10],   # smaller C = stronger regularisation
+        "model__class_weight": [None, "balanced"],
+    }),
+    "Random Forest": (RandomForestClassifier(random_state=42, n_jobs=-1), {
+        "model__n_estimators": [200, 400],
+        "model__max_depth": [None, 8, 12],
+        "model__min_samples_leaf": [1, 5],
+        "model__class_weight": [None, "balanced"],
+    }),
+}
+
+tuned_models = {}
+tuned_results = []
+for name, (clf, grid) in param_grids.items():
+    pipe = Pipeline([("prep", preprocessor), ("model", clf)])
+    search = GridSearchCV(pipe, grid, scoring="f1", cv=cv, n_jobs=-1)
+    search.fit(X_train, y_train)
+    print(f"\n{name} best params: {search.best_params_}")
+    print(f"{name} best CV F1: {search.best_score_:.3f}")
+    tuned_models[name] = search.best_estimator_
+    tuned_results.append(evaluate(name, search.best_estimator_))
+
+tuned_df = pd.DataFrame(tuned_results).set_index("Model").round(3)
+print("\nTuned results (test set):\n", tuned_df)
+
+comparison = pd.concat({"Baseline": baseline_df, "Tuned": tuned_df})
+print("\nBaseline vs tuned:\n", comparison)
+comparison.to_csv("figures/results_comparison.csv")
+
+# Confusion matrices of the tuned models
+fig, axes = plt.subplots(1, 3, figsize=(15, 4))
+for ax, (name, model) in zip(axes, tuned_models.items()):
+    ConfusionMatrixDisplay.from_estimator(model, X_test, y_test, ax=ax,
+                                          display_labels=["Stay", "Churn"], colorbar=False)
+    ax.set_title(name)
+plt.tight_layout()
+plt.savefig("figures/05_confusion_matrices.png", dpi=150, bbox_inches="tight")
+plt.close()
+
+# ROC curves of the tuned models on one plot
+fig, ax = plt.subplots(figsize=(6, 5))
+for name, model in tuned_models.items():
+    RocCurveDisplay.from_estimator(model, X_test, y_test, name=name, ax=ax)
+ax.plot([0, 1], [0, 1], "k--", label="Random guess")
+ax.legend()
+ax.set_title("ROC curves (tuned models)")
+plt.savefig("figures/06_roc_curves.png", dpi=150, bbox_inches="tight")
+plt.close()
+
+# Top 10 features according to the tuned Random Forest
+rf = tuned_models["Random Forest"]
+feature_names = rf.named_steps["prep"].get_feature_names_out()
+importances = pd.Series(rf.named_steps["model"].feature_importances_, index=feature_names)
+top10 = importances.sort_values(ascending=False).head(10)
+plt.figure(figsize=(7, 5))
+sns.barplot(x=top10.values, y=top10.index)
+plt.title("Top 10 features (Random Forest)")
+plt.savefig("figures/07_feature_importance.png", dpi=150, bbox_inches="tight")
+plt.close()
+print("\nTop 10 features:\n", top10.round(3))
