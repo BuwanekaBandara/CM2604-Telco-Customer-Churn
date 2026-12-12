@@ -87,3 +87,45 @@ for col in cat_cols:
 print("\nMedian tenure: churned =", df_clean.loc[df_clean.Churn == 1, "tenure"].median(),
       "| stayed =", df_clean.loc[df_clean.Churn == 0, "tenure"].median())
 
+# ===================== PREPROCESSING =====================
+
+X = df_clean.drop(columns=["Churn"])
+y = df_clean["Churn"]
+
+numeric_features = num_cols + ["SeniorCitizen"]
+categorical_features = [c for c in X.columns if c not in numeric_features]
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X, y, test_size=0.2, stratify=y, random_state=42)
+print("Train:", X_train.shape, "Test:", X_test.shape)
+print("Churn rate train/test:", round(y_train.mean(), 3), round(y_test.mean(), 3))
+
+preprocessor = ColumnTransformer([
+    ("num", StandardScaler(), numeric_features),
+    ("cat", OneHotEncoder(handle_unknown="ignore"), categorical_features),
+])
+
+def evaluate(name, model):
+    y_pred = model.predict(X_test)
+    y_prob = model.predict_proba(X_test)[:, 1]
+    return {"Model": name,
+            "Accuracy": accuracy_score(y_test, y_pred),
+            "Precision": precision_score(y_test, y_pred),
+            "Recall": recall_score(y_test, y_pred),
+            "F1": f1_score(y_test, y_pred),
+            "ROC-AUC": roc_auc_score(y_test, y_prob)}
+
+# ===================== BASELINE MODELS (default settings) =====================
+baseline_models = {
+    "KNN": KNeighborsClassifier(),
+    "Logistic Regression": LogisticRegression(max_iter=1000),
+    "Random Forest": RandomForestClassifier(random_state=42),
+}
+baseline_results = []
+for name, clf in baseline_models.items():
+    pipe = Pipeline([("prep", preprocessor), ("model", clf)])
+    pipe.fit(X_train, y_train)
+    baseline_results.append(evaluate(name, pipe))
+
+baseline_df = pd.DataFrame(baseline_results).set_index("Model").round(3)
+print("\nBaseline results (test set):\n", baseline_df)
